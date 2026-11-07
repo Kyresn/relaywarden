@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -10,6 +11,9 @@ import (
 )
 
 func reset() {
+	if state != nil && state.logger != nil {
+		_ = state.logger.Close(context.Background())
+	}
 	state = &pluginState{started: time.Now()}
 }
 
@@ -87,6 +91,34 @@ routing:
 	}
 	if !strings.Contains(string(out.Body), "[relaywarden:") {
 		t.Fatalf("marker missing: %s", out.Body)
+	}
+}
+
+func TestRequestCompressionWritesDiagnosticEvents(t *testing.T) {
+	register(t, `
+compression:
+  enabled: true
+  shadow: false
+  min_bytes: 100
+`)
+	body := []byte(`{"messages":[{"role":"user","content":"find"},{"role":"tool","content":"` + strings.Repeat("src/main.go:1: match content here\\n", 40) + `"}]}`)
+	var out pluginapi.RequestInterceptResponse
+	call(t, "request.intercept_before", pluginapi.RequestInterceptRequest{
+		RequestID: "log-1", TraceID: "trace-1", SourceFormat: "openai", Model: "mock-model", Body: body,
+	}, &out)
+	if len(out.Body) == 0 {
+		t.Fatal("expected rewritten body")
+	}
+	logs := state.logger.Snapshot(20, "", "")
+	found := false
+	for _, item := range logs.Logs {
+		if item.Event == "compression.applied" && item.RequestID == "log-1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("compression event missing: %+v", logs.Logs)
 	}
 }
 

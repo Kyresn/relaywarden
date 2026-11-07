@@ -3,8 +3,9 @@ package guard
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"net/http"
+
+	"github.com/Kyresn/relaywarden/internal/logging"
 	"sync"
 	"time"
 )
@@ -89,19 +90,25 @@ func (q *webhookQueue) send(s Signal) {
 	}
 	req, err := http.NewRequest(http.MethodPost, cfg.Guard.Alerts.Webhook.URL, bytes.NewReader(payload))
 	if err != nil {
-		log.Printf("relaywarden webhook: build request: %v", err)
+		if q.g != nil && q.g.logger.Load() != nil {
+			q.g.logger.Load().Emit(logging.Event{Level: logging.LevelError, Event: "management.error", Fields: map[string]any{"reason": "webhook_request"}})
+		}
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "relaywarden/"+Version)
 	resp, err := q.http.Do(req)
 	if err != nil {
-		log.Printf("relaywarden webhook: post: %v", err)
+		if q.g != nil && q.g.logger.Load() != nil {
+			q.g.logger.Load().Emit(logging.Event{Level: logging.LevelError, Event: "management.error", Fields: map[string]any{"reason": "webhook_post"}})
+		}
 		return
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		log.Printf("relaywarden webhook: status %d", resp.StatusCode)
+		if q.g != nil && q.g.logger.Load() != nil {
+			q.g.logger.Load().Emit(logging.Event{Level: logging.LevelWarn, Event: "management.error", Fields: map[string]any{"reason": "webhook_status", "status": resp.StatusCode}})
+		}
 	}
 }
 

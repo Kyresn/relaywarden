@@ -126,6 +126,19 @@ http://127.0.0.1:8317/v0/resource/plugins/relaywarden/ui
 | GET | `/v0/management/relaywarden/signals/summary` | 按 code 的计数 |
 | GET | `/v0/management/relaywarden/usage` | 最近 usage 记录（诊断用） |
 | GET | `/v0/management/relaywarden/routing` | auth/model 延迟窗口 |
+| GET | `/v0/management/relaywarden/logs?limit=100&level=warn&event=compression` | 最近诊断日志 |
+| POST | `/v0/management/relaywarden/logs/clear` | 清空内存诊断日志 |
+
+诊断日志同时写入 CPA 进程输出和内存环形缓冲：
+
+```yaml
+logging:
+  level: info                 # off | error | warn | info | debug
+  max_entries: 1000
+  max_message_bytes: 2048
+```
+
+日志不会包含请求正文、工具输出、提示词、响应内容、API key、Bearer token、Authorization header 或任意 metadata。进程重启后日志清空。管理 UI 的“日志”页面还会显示当前标签页内存中的最近 20 条 `Failed fetch`，不会上传这些错误。
 
 开关写入 CPA v8 配置 API：
 

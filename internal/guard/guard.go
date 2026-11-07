@@ -5,13 +5,14 @@ package guard
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"log"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Kyresn/relaywarden/internal/config"
+	"github.com/Kyresn/relaywarden/internal/logging"
 	"github.com/Kyresn/relaywarden/internal/protocol"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 	"github.com/tidwall/gjson"
@@ -51,7 +52,8 @@ type profileEntry struct {
 }
 
 type Guard struct {
-	store *config.Store
+	store  *config.Store
+	logger atomic.Pointer[logging.Logger]
 
 	mu        sync.Mutex
 	profiles  map[string]*profileEntry
@@ -66,6 +68,12 @@ type Guard struct {
 	webhook *webhookQueue
 	stop    chan struct{}
 	once    sync.Once
+}
+
+func (g *Guard) SetLogger(logger *logging.Logger) {
+	if g != nil {
+		g.logger.Store(logger)
+	}
 }
 
 func New(store *config.Store) *Guard {
@@ -483,9 +491,11 @@ func (g *Guard) emit(s Signal) {
 	}
 	g.mu.Unlock()
 
-	if cfg.Guard.Alerts.Log {
-		log.Printf("relaywarden signal: code=%s severity=%s model=%s requested=%s auth=%s request=%s",
-			s.Code, s.Severity, s.Model, s.RequestedModel, s.AuthID, s.RequestID)
+	if logger := g.logger.Load(); logger != nil {
+		logger.Emit(logging.Event{
+			Level: logging.LevelWarn, Event: "guard.signal", RequestID: s.RequestID, TraceID: s.TraceID,
+			Model: s.Model, Fields: map[string]any{"code": s.Code, "severity": s.Severity},
+		})
 	}
 	if cfg.Guard.Alerts.Webhook.Enabled && severityRank[s.Severity] >= severityRank[cfg.Guard.Alerts.MinSeverity] {
 		g.webhook.Enqueue(s)

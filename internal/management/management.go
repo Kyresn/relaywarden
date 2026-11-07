@@ -14,6 +14,7 @@ import (
 	"github.com/Kyresn/relaywarden/internal/compress"
 	"github.com/Kyresn/relaywarden/internal/config"
 	"github.com/Kyresn/relaywarden/internal/guard"
+	"github.com/Kyresn/relaywarden/internal/logging"
 	"github.com/Kyresn/relaywarden/internal/metrics"
 	"github.com/Kyresn/relaywarden/internal/routing"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -24,6 +25,7 @@ type Deps struct {
 	Guard   *guard.Guard
 	Routing *routing.Stats
 	Metrics *metrics.Store
+	Logger  *logging.Logger
 	Assets  fs.FS
 	Started time.Time
 }
@@ -40,6 +42,8 @@ func Routes() []pluginapi.ManagementRoute {
 		{Method: http.MethodGet, Path: "/relaywarden/signals/summary", Description: "Degradation counters by code"},
 		{Method: http.MethodGet, Path: "/relaywarden/usage", Description: "Recent usage records for diagnostics"},
 		{Method: http.MethodGet, Path: "/relaywarden/routing", Description: "Per-auth latency and health windows"},
+		{Method: http.MethodGet, Path: "/relaywarden/logs", Description: "Recent diagnostic logs"},
+		{Method: http.MethodPost, Path: "/relaywarden/logs/clear", Description: "Clear diagnostic logs"},
 	}
 }
 
@@ -69,6 +73,9 @@ func Handle(req pluginapi.ManagementRequest, deps Deps) pluginapi.ManagementResp
 		return serveResource(req, deps)
 	}
 	path := normalizePath(req.Path)
+	if deps.Logger != nil && path != "/relaywarden/logs" && path != "/relaywarden/logs/clear" {
+		deps.Logger.Emit(logging.Event{Level: logging.LevelDebug, Event: "management.request", Fields: map[string]any{"method": req.Method, "path": path}})
+	}
 	switch {
 	case req.Method == http.MethodGet && path == "/relaywarden/status":
 		return jsonResponse(status(deps))
@@ -92,9 +99,54 @@ func Handle(req pluginapi.ManagementRequest, deps Deps) pluginapi.ManagementResp
 		return jsonResponse(map[string]any{"records": deps.Guard.RecentUsage(20)})
 	case req.Method == http.MethodGet && path == "/relaywarden/routing":
 		return jsonResponse(map[string]any{"auths": deps.Routing.Snapshot()})
+	case req.Method == http.MethodGet && path == "/relaywarden/logs":
+		return logs(req, deps)
+	case req.Method == http.MethodPost && path == "/relaywarden/logs/clear":
+		if deps.Logger != nil {
+			deps.Logger.Clear()
+		}
+		return pluginapi.ManagementResponse{StatusCode: http.StatusNoContent}
 	default:
+		if deps.Logger != nil {
+			deps.Logger.Emit(logging.Event{Level: logging.LevelWarn, Event: "management.error", Fields: map[string]any{"status": http.StatusNotFound, "method": req.Method, "path": path}})
+		}
 		return errorResponse(http.StatusNotFound, "not_found", "unknown relaywarden management path")
 	}
+}
+
+func logs(req pluginapi.ManagementRequest, deps Deps) pluginapi.ManagementResponse {
+	limit := 100
+	if raw := strings.TrimSpace(req.Query.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return errorResponse(http.StatusBadRequest, "invalid_limit", "limit must be a positive integer")
+		}
+		if n > 1000 {
+			n = 1000
+		}
+		limit = n
+	}
+	level := strings.ToLower(strings.TrimSpace(req.Query.Get("level")))
+	if level != "" && level != "off" && level != "error" && level != "warn" && level != "info" && level != "debug" {
+		return errorResponse(http.StatusBadRequest, "invalid_level", "level must be off|error|warn|info|debug")
+	}
+	eventPrefix := strings.ToLower(strings.TrimSpace(req.Query.Get("event")))
+	if eventPrefix != "" {
+		valid := false
+		for _, prefix := range []string{"plugin", "config", "request", "compression", "management", "logger", "guard"} {
+			if eventPrefix == prefix || strings.HasPrefix(eventPrefix, prefix+".") {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return errorResponse(http.StatusBadRequest, "invalid_event", "unknown event category")
+		}
+	}
+	if deps.Logger == nil {
+		return jsonResponse(logging.Snapshot{Logs: []logging.Event{}})
+	}
+	return jsonResponse(deps.Logger.Snapshot(limit, level, eventPrefix))
 }
 
 func status(deps Deps) map[string]any {
@@ -133,7 +185,22 @@ func status(deps Deps) map[string]any {
 			"poll_interval_ms": cfg.UI.PollIntervalMS,
 			"show_advanced":    cfg.UI.ShowAdvanced,
 		},
+		"logging": map[string]any{
+			"level":         cfg.Logging.Level,
+			"max_entries":   cfg.Logging.MaxEntries,
+			"evicted":       logHealth(deps).Evicted,
+			"dropped":       logHealth(deps).Dropped,
+			"format_errors": logHealth(deps).FormatErrors,
+			"stdout_errors": logHealth(deps).StdoutErrors,
+		},
 	}
+}
+
+func logHealth(deps Deps) logging.Snapshot {
+	if deps.Logger == nil {
+		return logging.Snapshot{}
+	}
+	return deps.Logger.Snapshot(1, "", "")
 }
 
 func preview(req pluginapi.ManagementRequest, deps Deps) pluginapi.ManagementResponse {

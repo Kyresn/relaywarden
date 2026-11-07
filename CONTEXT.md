@@ -84,6 +84,17 @@ _Avoid_: 新账号、空窗口
 插件调度器返回未处理，让 CPA 内置调度器继续选择凭证。
 _Avoid_: 回退、放弃
 
+### 诊断日志
+
+**诊断日志（diagnostic log）**：插件生命周期、请求拦截、压缩决策和管理错误的脱敏结构化事件。它同时写入 CPA 进程输出和插件内存环形缓冲，不写磁盘。
+_Avoid_: 请求日志正文、工具输出、凭证日志
+
+**压缩跳过原因（compression skip reason）**：说明一次工具输出未被重写的稳定枚举，例如 `tail_only`、`below_min_bytes`、`missing_tool_output` 或 `unsupported_format`。
+_Avoid_: 模糊的“压缩失败”
+
+**客户端 Failed fetch**：管理 UI 在浏览器内捕获的网络异常或非 2xx 管理 API 响应。它只存在当前标签页内存，不上传插件。
+_Avoid_: 服务端告警、上传浏览器日志
+
 ### 管理界面
 
 **线路（line）**：

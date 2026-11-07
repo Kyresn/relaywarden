@@ -87,6 +87,7 @@ export type Config = {
   };
   metrics: { enabled: boolean; max_signals: number };
   ui: { enabled: boolean; poll_interval_ms: number; show_advanced: boolean };
+  logging: { level: "off" | "error" | "warn" | "info" | "debug"; max_entries: number; max_message_bytes: number };
 };
 
 export type Status = {
@@ -116,6 +117,39 @@ export type CompressionStats = {
   by_filter: NamedCounter[];
   by_model: NamedCounter[];
   by_format: NamedCounter[];
+};
+
+export type LogLevel = "error" | "warn" | "info" | "debug";
+
+export type LogEvent = {
+  seq: number;
+  time: string;
+  level: LogLevel;
+  event: string;
+  request_id?: string;
+  trace_id?: string;
+  model?: string;
+  source_format?: string;
+  to_format?: string;
+  fields?: Record<string, string | number | boolean>;
+};
+
+export type LogSnapshot = {
+  logs: LogEvent[];
+  oldest_seq: number;
+  newest_seq: number;
+  evicted: number;
+  dropped: number;
+  format_errors: number;
+  stdout_errors: number;
+};
+
+export type ClientError = {
+  time: string;
+  method: string;
+  path: string;
+  status?: number;
+  message: string;
 };
 
 export type Signal = {

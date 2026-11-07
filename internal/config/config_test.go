@@ -53,6 +53,37 @@ guard:
 	}
 }
 
+func TestLoggingDefaultsAndBounds(t *testing.T) {
+	cfg, err := Parse([]byte(`logging:
+  max_entries: 1
+  max_message_bytes: 999999
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Logging.Level != "info" || cfg.Logging.MaxEntries != 100 || cfg.Logging.MaxMessageBytes != 16384 {
+		t.Fatalf("logging normalization = %+v", cfg.Logging)
+	}
+
+	cfg, err = Parse([]byte(`logging:
+  level: DEBUG
+  max_entries: 0
+  max_message_bytes: 0
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Logging.Level != "debug" || cfg.Logging.MaxEntries != 1000 || cfg.Logging.MaxMessageBytes != 2048 {
+		t.Fatalf("logging defaults = %+v", cfg.Logging)
+	}
+}
+
+func TestInvalidLoggingLevelRejected(t *testing.T) {
+	if _, err := Parse([]byte("logging:\n  level: trace\n")); err == nil {
+		t.Fatal("expected logging level error")
+	}
+}
+
 func TestInvalidEnumsRejected(t *testing.T) {
 	if _, err := Parse([]byte("compression:\n  mode: turbo\n")); err == nil {
 		t.Fatal("expected mode error")

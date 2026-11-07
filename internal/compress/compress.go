@@ -27,14 +27,24 @@ func New(cfg config.CompressionConfig) *Engine {
 // Compress returns the replacement text, the filter name, and whether it
 // should replace the original.
 func (e *Engine) Compress(text string) (string, string, bool) {
+	out, filter, ok, _ := e.CompressWithReason(text)
+	return out, filter, ok
+}
+
+// CompressWithReason returns a stable diagnostic reason when no replacement is
+// produced. Empty reason means compression succeeded.
+func (e *Engine) CompressWithReason(text string) (string, string, bool, string) {
 	if e == nil {
-		return text, "", false
+		return text, "", false, "filter_error"
 	}
-	if len(text) < e.cfg.MinBytes || len(text) > e.cfg.MaxBytes {
-		return text, "", false
+	if len(text) < e.cfg.MinBytes {
+		return text, "", false, "below_min_bytes"
+	}
+	if len(text) > e.cfg.MaxBytes {
+		return text, "", false, "above_max_bytes"
 	}
 	if strings.Contains(text, markerPrefix) {
-		return text, "", false
+		return text, "", false, "marker_present"
 	}
 
 	cleaned := text
@@ -42,19 +52,25 @@ func (e *Engine) Compress(text string) (string, string, bool) {
 		cleaned = stripANSI(cleaned)
 	}
 	if cleaned == "" {
-		return text, "", false
+		return text, "", false, "empty_body"
 	}
 
 	name, fn := e.detect(cleaned)
-	if fn == nil || !modeAllows(e.cfg.Mode, name) {
-		return text, "", false
+	if fn == nil {
+		return text, "", false, "no_reduction"
+	}
+	if !modeAllows(e.cfg.Mode, name) {
+		return text, "", false, "mode_rejected"
 	}
 	out := safeApply(fn, cleaned, e.cfg)
-	if out == "" || len(out) >= len(cleaned) {
-		return text, "", false
+	if out == "" {
+		return text, "", false, "filter_error"
+	}
+	if len(out) >= len(cleaned) {
+		return text, "", false, "no_reduction"
 	}
 	if !preservesErrors(cleaned, out) {
-		return text, "", false
+		return text, "", false, "unsafe_output"
 	}
 	out = truncateLines(out, e.cfg.MaxLinesPerResult)
 	if len(out) > e.cfg.MaxCharsPerResult {
@@ -63,9 +79,9 @@ func (e *Engine) Compress(text string) (string, string, bool) {
 	marker := fmt.Sprintf("\n%s compressed %d -> %d bytes, filter=%s; full output omitted]", markerPrefix, len(text), len(out), name)
 	out += marker
 	if len(out) >= len(text) {
-		return text, "", false
+		return text, "", false, "no_reduction"
 	}
-	return out, name, true
+	return out, name, true, ""
 }
 
 type filterFunc func(string, config.CompressionConfig) string

@@ -37,6 +37,7 @@ extern void cliproxyPluginShutdown(void);
 import "C"
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"io/fs"
@@ -48,6 +49,7 @@ import (
 	"github.com/Kyresn/relaywarden/internal/compress"
 	"github.com/Kyresn/relaywarden/internal/config"
 	"github.com/Kyresn/relaywarden/internal/guard"
+	"github.com/Kyresn/relaywarden/internal/logging"
 	"github.com/Kyresn/relaywarden/internal/management"
 	"github.com/Kyresn/relaywarden/internal/metrics"
 	"github.com/Kyresn/relaywarden/internal/protocol"
@@ -94,6 +96,7 @@ type pluginState struct {
 	guard         *guard.Guard
 	routing       *routing.Stats
 	metrics       *metrics.Store
+	logger        *logging.Logger
 	started       time.Time
 	closed        bool
 	schemaVersion uint32
@@ -251,14 +254,23 @@ func (s *pluginState) configure(raw []byte, hostSchema uint32) error {
 		s.guard = guard.New(store)
 		s.routing = routing.New()
 		s.metrics = metrics.New()
+		s.logger = logging.New(store.Load().Logging)
+		s.guard.SetLogger(s.logger)
 		s.closed = false
+		s.logger.Emit(logging.Event{Level: logging.LevelInfo, Event: "plugin.loaded"})
 		return nil
 	}
 	if err := s.cfg.Update(raw); err != nil {
+		if s.logger != nil {
+			s.logger.Emit(logging.Event{Level: logging.LevelWarn, Event: "config.invalid", Fields: map[string]any{"reason": "rejected"}})
+		}
 		return err
 	}
 	if s.closed || s.guard == nil {
 		s.guard = guard.New(s.cfg)
+	}
+	if s.logger != nil {
+		s.guard.SetLogger(s.logger)
 	}
 	if s.routing == nil {
 		s.routing = routing.New()
@@ -266,26 +278,44 @@ func (s *pluginState) configure(raw []byte, hostSchema uint32) error {
 	if s.metrics == nil {
 		s.metrics = metrics.New()
 	}
+	if s.closed || s.logger == nil {
+		if s.logger != nil {
+			_ = s.logger.Close(context.Background())
+		}
+		s.logger = logging.New(s.cfg.Load().Logging)
+	} else {
+		_ = s.logger.Reconfigure(s.cfg.Load().Logging)
+	}
+	s.guard.SetLogger(s.logger)
 	s.closed = false
+	s.logger.Emit(logging.Event{Level: logging.LevelInfo, Event: "plugin.reconfigured"})
 	return nil
 }
 
 func (s *pluginState) shutdown() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return
 	}
 	s.closed = true
 	if s.guard != nil {
 		s.guard.Close()
 	}
+	logger := s.logger
+	s.mu.Unlock()
+	if logger != nil {
+		logger.Emit(logging.Event{Level: logging.LevelInfo, Event: "plugin.shutdown"})
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		_ = logger.Close(ctx)
+		cancel()
+	}
 }
 
 func (s *pluginState) deps() management.Deps {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return management.Deps{Config: s.cfg, Guard: s.guard, Routing: s.routing, Metrics: s.metrics, Assets: webAssets, Started: s.started}
+	return management.Deps{Config: s.cfg, Guard: s.guard, Routing: s.routing, Metrics: s.metrics, Logger: s.logger, Assets: webAssets, Started: s.started}
 }
 
 func (s *pluginState) currentSchema() uint32 {
@@ -307,6 +337,13 @@ func (s *pluginState) currentConfig() *config.Config {
 	return cfg.Load()
 }
 
+func (s *pluginState) currentLogger() *logging.Logger {
+	s.mu.Lock()
+	logger := s.logger
+	s.mu.Unlock()
+	return logger
+}
+
 func compressionEnabledFor(cfg *config.Config, format string) bool {
 	if cfg == nil || !protocol.Supported(format) {
 		return false
@@ -314,7 +351,7 @@ func compressionEnabledFor(cfg *config.Config, format string) bool {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "openai", "chat", "chat-completions":
 		return cfg.Compression.Protocols.OpenAIChat
-	case "openai-response", "openai_responses", "responses", "codex":
+	case "openai-response", "openai-responses", "openai_responses", "responses", "codex":
 		return cfg.Compression.Protocols.OpenAIResponses
 	case "gemini", "google":
 		return cfg.Compression.Protocols.Gemini
@@ -325,34 +362,93 @@ func compressionEnabledFor(cfg *config.Config, format string) bool {
 
 func (s *pluginState) interceptBefore(req pluginapi.RequestInterceptRequest) pluginapi.RequestInterceptResponse {
 	cfg := s.currentConfig()
+	logger := s.currentLogger()
 	if cfg == nil {
 		return pluginapi.RequestInterceptResponse{}
 	}
+	started := time.Now()
 	body := req.Body
 	if cfg.Guard.Enabled && s.guard != nil {
 		if injected := s.guard.Before(req); len(injected) > 0 {
 			body = injected
 		}
 	}
-	if cfg.Compression.Enabled && compressionEnabledFor(cfg, req.SourceFormat) && s.metrics != nil {
-		if cfg.Metrics.Enabled {
+	if logger != nil {
+		logger.Emit(requestEvent(req, logging.LevelDebug, "request.format", map[string]any{
+			"format_supported": protocol.Supported(req.SourceFormat),
+			"protocol_enabled": compressionEnabledFor(cfg, req.SourceFormat),
+		}))
+	}
+	compressionLogged := false
+	if !cfg.Compression.Enabled {
+		if logger != nil {
+			logger.Emit(requestEvent(req, logging.LevelWarn, "compression.skipped", map[string]any{"reason": "disabled"}))
+		}
+		compressionLogged = true
+	} else if !protocol.Supported(req.SourceFormat) {
+		if logger != nil {
+			logger.Emit(requestEvent(req, logging.LevelWarn, "compression.skipped", map[string]any{"reason": "unsupported_format"}))
+		}
+		compressionLogged = true
+	} else if !compressionEnabledFor(cfg, req.SourceFormat) {
+		if logger != nil {
+			logger.Emit(requestEvent(req, logging.LevelWarn, "compression.skipped", map[string]any{"reason": "protocol_disabled"}))
+		}
+		compressionLogged = true
+	} else if len(body) == 0 {
+		if logger != nil {
+			logger.Emit(requestEvent(req, logging.LevelWarn, "compression.skipped", map[string]any{"reason": "empty_body"}))
+		}
+		compressionLogged = true
+	} else {
+		if cfg.Metrics.Enabled && s.metrics != nil {
 			s.metrics.RecordRequest()
 		}
 		engine := compress.New(cfg.Compression)
 		res, err := protocol.Compress(body, req.SourceFormat, cfg.Compression.TailOnly, cfg.Compression.TailItems, engine.Compress)
-		if err == nil && len(res.Hits) > 0 {
-			if cfg.Metrics.Enabled {
+		if err != nil {
+			if logger != nil {
+				logger.Emit(requestEvent(req, logging.LevelWarn, "compression.skipped", map[string]any{"reason": "invalid_body"}))
+			}
+			compressionLogged = true
+		} else if len(res.Hits) > 0 {
+			if cfg.Metrics.Enabled && s.metrics != nil {
 				s.metrics.Record(req.Model, req.SourceFormat, res, cfg.Compression.Shadow)
 			}
+			if logger != nil {
+				logger.Emit(requestEvent(req, logging.LevelInfo, "compression.applied", map[string]any{
+					"filter": res.Hits[0].Filter, "blocks": len(res.Hits), "before": res.Before, "after": res.After, "shadow": cfg.Compression.Shadow,
+				}))
+			}
+			compressionLogged = true
 			if !cfg.Compression.Shadow {
 				body = res.Body
 			}
+		} else if logger != nil {
+			reason := res.Reason
+			if reason == "" {
+				reason = "no_reduction"
+			}
+			logger.Emit(requestEvent(req, logging.LevelWarn, "compression.skipped", map[string]any{"reason": reason}))
+			compressionLogged = true
 		}
+	}
+	if !compressionLogged && logger != nil {
+		logger.Emit(requestEvent(req, logging.LevelWarn, "compression.skipped", map[string]any{"reason": "no_reduction"}))
+	}
+	if logger != nil {
+		logger.Emit(requestEvent(req, logging.LevelInfo, "request.intercepted", map[string]any{
+			"bytes_before": len(req.Body), "bytes_after": len(body), "elapsed_ms": time.Since(started).Milliseconds(),
+		}))
 	}
 	if string(body) == string(req.Body) {
 		return pluginapi.RequestInterceptResponse{}
 	}
 	return pluginapi.RequestInterceptResponse{Body: body}
+}
+
+func requestEvent(req pluginapi.RequestInterceptRequest, level logging.Level, name string, fields map[string]any) logging.Event {
+	return logging.Event{Level: level, Event: name, RequestID: req.RequestID, TraceID: req.TraceID, Model: req.Model, SourceFormat: req.SourceFormat, ToFormat: req.ToFormat, Fields: fields}
 }
 
 func (s *pluginState) interceptAfter(req pluginapi.RequestInterceptRequest) pluginapi.RequestInterceptResponse {
@@ -415,6 +511,7 @@ func registrationFor(schemaVersion uint32) registration {
 				{Name: "routing", Type: pluginapi.ConfigFieldTypeObject, Description: "Cache-affinity and latency-aware scheduling."},
 				{Name: "metrics", Type: pluginapi.ConfigFieldTypeObject, Description: "In-memory counters and signal retention."},
 				{Name: "ui", Type: pluginapi.ConfigFieldTypeObject, Description: "Embedded management UI settings."},
+				{Name: "logging", Type: pluginapi.ConfigFieldTypeObject, Description: "Diagnostic log level and bounded in-memory retention."},
 			},
 		},
 		Capabilities: registrationCapability{

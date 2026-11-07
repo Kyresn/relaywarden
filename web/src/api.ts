@@ -1,8 +1,20 @@
-import type { AuthSnapshot, CompressionStats, Config, DashboardData, Signal, Status } from "./types";
+import type { AuthSnapshot, ClientError, CompressionStats, Config, DashboardData, LogSnapshot, Signal, Status } from "./types";
 
 const KEY = "relaywarden-key";
 
 export class MissingKeyError extends Error {}
+
+type ClientErrorReporter = (error: ClientError) => void;
+let clientErrorReporter: ClientErrorReporter | null = null;
+
+export function setClientErrorReporter(reporter: ClientErrorReporter | null): void {
+  clientErrorReporter = reporter;
+}
+
+function reportClientError(path: string, method: string, status: number | undefined, message: string): void {
+  if (!clientErrorReporter) return;
+  clientErrorReporter({ time: new Date().toISOString(), method, path: path.split("?", 1)[0], status, message: message.slice(0, 240) });
+}
 
 export function getKey(): string {
   try {
@@ -34,9 +46,17 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${key}`);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const res = await fetch(path, { ...init, headers, cache: "no-store" });
+  const method = init.method ?? "GET";
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers, cache: "no-store" });
+  } catch (err) {
+    reportClientError(path, method, undefined, err instanceof Error ? err.message : "Failed fetch");
+    throw err;
+  }
   if (res.status === 401 || res.status === 403) {
     clearKey();
+    reportClientError(path, method, res.status, "management key rejected");
     throw new MissingKeyError("management key rejected");
   }
   if (!res.ok) {
@@ -47,8 +67,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       // keep status text
     }
+    reportClientError(path, method, res.status, message);
     throw new Error(message);
   }
+  if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
 
@@ -61,6 +83,19 @@ export async function loadDashboard(): Promise<DashboardData> {
     request<Config>("/v0/management/relaywarden/config"),
   ]);
   return { status, stats, signals: signals.signals ?? [], auths: routing.auths ?? [], config };
+}
+
+export async function loadLogs(options: { limit?: number; level?: string; event?: string } = {}): Promise<LogSnapshot> {
+  const query = new URLSearchParams();
+  if (options.limit) query.set("limit", String(options.limit));
+  if (options.level) query.set("level", options.level);
+  if (options.event) query.set("event", options.event);
+  const suffix = query.toString();
+  return request<LogSnapshot>(`/v0/management/relaywarden/logs${suffix ? `?${suffix}` : ""}`);
+}
+
+export async function clearLogs(): Promise<void> {
+  await request<void>("/v0/management/relaywarden/logs/clear", { method: "POST" });
 }
 
 export async function patchConfig(patch: unknown): Promise<void> {

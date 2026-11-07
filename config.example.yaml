@@ -101,3 +101,8 @@ plugins:
         enabled: true
         poll_interval_ms: 2000
         show_advanced: false
+
+      logging:
+        level: info                 # off | error | warn | info | debug
+        max_entries: 1000
+        max_message_bytes: 2048

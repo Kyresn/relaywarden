@@ -19,6 +19,7 @@ type Config struct {
 	Routing     RoutingConfig     `yaml:"routing" json:"routing"`
 	Metrics     MetricsConfig     `yaml:"metrics" json:"metrics"`
 	UI          UIConfig          `yaml:"ui" json:"ui"`
+	Logging     LoggingConfig     `yaml:"logging" json:"logging"`
 }
 
 type CompressionConfig struct {
@@ -138,6 +139,12 @@ type UIConfig struct {
 	ShowAdvanced   bool `yaml:"show_advanced" json:"show_advanced"`
 }
 
+type LoggingConfig struct {
+	Level           string `yaml:"level" json:"level"`
+	MaxEntries      int    `yaml:"max_entries" json:"max_entries"`
+	MaxMessageBytes int    `yaml:"max_message_bytes" json:"max_message_bytes"`
+}
+
 // Default returns the shipped defaults. Compression starts in shadow mode so a
 // fresh install measures before it rewrites anything.
 func Default() Config {
@@ -225,6 +232,7 @@ func Default() Config {
 		},
 		Metrics: MetricsConfig{Enabled: true, MaxSignals: 1000},
 		UI:      UIConfig{Enabled: true, PollIntervalMS: 2000},
+		Logging: LoggingConfig{Level: "info", MaxEntries: 1000, MaxMessageBytes: 2048},
 	}
 }
 
@@ -299,6 +307,24 @@ func (c *Config) Normalize() error {
 
 	clampInt(&c.Metrics.MaxSignals, 10, 100000)
 	clampInt(&c.UI.PollIntervalMS, 500, 60000)
+
+	c.Logging.Level = strings.ToLower(strings.TrimSpace(c.Logging.Level))
+	if c.Logging.Level == "" {
+		c.Logging.Level = "info"
+	}
+	switch c.Logging.Level {
+	case "off", "error", "warn", "info", "debug":
+	default:
+		return fmt.Errorf("logging.level %q is not off|error|warn|info|debug", c.Logging.Level)
+	}
+	if c.Logging.MaxEntries == 0 {
+		c.Logging.MaxEntries = 1000
+	}
+	clampInt(&c.Logging.MaxEntries, 100, 10000)
+	if c.Logging.MaxMessageBytes == 0 {
+		c.Logging.MaxMessageBytes = 2048
+	}
+	clampInt(&c.Logging.MaxMessageBytes, 256, 16384)
 	return nil
 }
 

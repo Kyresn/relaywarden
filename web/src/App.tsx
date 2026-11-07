@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MissingKeyError, clearKey, getKey, loadDashboard, patchConfig, setKey, formatTime } from "./api";
+import { MissingKeyError, clearKey, getKey, loadDashboard, patchConfig, setClientErrorReporter, setKey, formatTime } from "./api";
 import { useI18n } from "./i18n";
 import { AlertsPage } from "./pages/Alerts";
 import { CompressionPage } from "./pages/Compression";
@@ -7,9 +7,10 @@ import { GuardPage } from "./pages/Guard";
 import { Overview } from "./pages/Overview";
 import { RoutingPage } from "./pages/Routing";
 import { SettingsPage } from "./pages/Settings";
-import type { DashboardData } from "./types";
+import { LogsPage } from "./pages/Logs";
+import type { ClientError, DashboardData } from "./types";
 
-type Tab = "overview" | "compression" | "guard" | "routing" | "alerts" | "settings";
+type Tab = "overview" | "compression" | "guard" | "routing" | "alerts" | "logs" | "settings";
 type ConfigEvent = { time: string; line: string; state: string; revision?: number };
 
 const LAST_CHANGE_KEY = "relaywarden-last-change";
@@ -31,6 +32,7 @@ const TABS: { id: Tab; key: string; line: string }[] = [
   { id: "guard", key: "tab.guard", line: "guard" },
   { id: "routing", key: "tab.routing", line: "routing" },
   { id: "alerts", key: "tab.alerts", line: "alerts" },
+  { id: "logs", key: "tab.logs", line: "logs" },
   { id: "settings", key: "tab.settings", line: "settings" },
 ];
 
@@ -43,8 +45,17 @@ export default function App() {
   const [error, setError] = useState("");
   const [applying, setApplying] = useState(false);
   const [configEvents, setConfigEvents] = useState<ConfigEvent[]>(readLastChange);
+  const [clientErrors, setClientErrors] = useState<ClientError[]>([]);
   const timer = useRef<number | null>(null);
   const alive = useRef(true);
+  const reportClientError = useCallback((entry: ClientError) => {
+    setClientErrors((previous) => [entry, ...previous].slice(0, 20));
+  }, []);
+
+  useEffect(() => {
+    setClientErrorReporter(reportClientError);
+    return () => setClientErrorReporter(null);
+  }, [reportClientError]);
 
   const refresh = useCallback(async () => {
     try {
@@ -206,6 +217,7 @@ export default function App() {
             {tab === "guard" ? <GuardPage config={config} update={update} /> : null}
             {tab === "routing" ? <RoutingPage config={config} update={update} auths={auths} /> : null}
             {tab === "alerts" ? <AlertsPage signals={signals} /> : null}
+            {tab === "logs" ? <LogsPage active={tab === "logs"} clientErrors={clientErrors} /> : null}
             {tab === "settings" ? (
               <SettingsPage
                 config={config}

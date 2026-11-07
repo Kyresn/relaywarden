@@ -95,6 +95,12 @@ CPA persists `config.yaml` and triggers `plugin.reconfigure`. The UI polls
   form-action 'self'`. `'self'` is required because the CPA management panel
   embeds this page in a same-origin iframe; cross-origin framing stays blocked.
 - No external fonts, analytics, or CDN requests.
+- Diagnostic logs use a per-plugin in-memory ring (default 1000 entries) and a
+  non-blocking 256-entry process-output queue. Logs never persist across restart
+  and omit bodies, tool output, prompts, responses, headers, and credentials.
+- Diagnostic routes are `GET /v0/management/relaywarden/logs` and `POST
+  /v0/management/relaywarden/logs/clear`; both remain behind CPA management
+  authentication. Browser-side `Failed fetch` records stay in tab memory.
 
 ## Performance notes
 
@@ -115,6 +121,7 @@ internal/compress             filters, safety checks, markers
 internal/guard                profiles, detection, signals, webhook
 internal/routing              latency windows, affinity, scheduler pick
 internal/metrics              compression counters
+internal/logging              bounded diagnostic events and process output
 internal/management           management routes and static UI serving
 web/                          React + Vite management UI
 ```

@@ -15,6 +15,20 @@ import (
 // the filter name that matched, and whether a replacement should be applied.
 // Implementations must never return an empty or larger replacement.
 type Compressor func(text string) (out string, filter string, ok bool)
+type diagnosticCompressor interface {
+	CompressWithReason(text string) (out string, filter string, ok bool, reason string)
+}
+
+func applyCompressor(fn Compressor, text string) (string, string, bool, string) {
+	if diagnostic, ok := any(fn).(diagnosticCompressor); ok {
+		return diagnostic.CompressWithReason(text)
+	}
+	out, filter, ok := fn(text)
+	if !ok {
+		return out, filter, false, "no_reduction"
+	}
+	return out, filter, true, ""
+}
 
 // Hit records one successful compression.
 type Hit struct {
@@ -30,6 +44,7 @@ type Result struct {
 	Hits   []Hit
 	Before int
 	After  int
+	Reason string
 }
 
 // Supported reports whether the format is handled by this package.
@@ -46,7 +61,7 @@ func normalizeFormat(format string) string {
 	switch strings.ToLower(strings.TrimSpace(format)) {
 	case "openai", "chat", "chat-completions":
 		return "openai"
-	case "openai-response", "openai_responses", "responses", "codex":
+	case "openai-response", "openai-responses", "openai_responses", "responses", "codex":
 		return "responses"
 	case "gemini", "google":
 		return "gemini"
@@ -59,10 +74,24 @@ func normalizeFormat(format string) string {
 // format is unsupported, the walk fails, or nothing was compressed.
 func Compress(body []byte, format string, tailOnly bool, tailItems int, fn Compressor) (Result, error) {
 	res := Result{Body: body}
-	if len(body) == 0 || fn == nil {
+	if len(body) == 0 {
+		res.Reason = "empty_body"
 		return res, nil
 	}
-	switch normalizeFormat(format) {
+	if fn == nil {
+		res.Reason = "filter_error"
+		return res, nil
+	}
+	normalized := normalizeFormat(format)
+	if normalized == "" {
+		res.Reason = "unsupported_format"
+		return res, nil
+	}
+	if !json.Valid(body) {
+		res.Reason = "invalid_body"
+		return res, nil
+	}
+	switch normalized {
 	case "responses":
 		return compressResponses(body, tailOnly, tailItems, fn)
 	case "openai":
@@ -70,6 +99,7 @@ func Compress(body []byte, format string, tailOnly bool, tailItems int, fn Compr
 	case "gemini":
 		return compressGemini(body, tailOnly, tailItems, fn)
 	default:
+		res.Reason = "unsupported_format"
 		return res, nil
 	}
 }
@@ -77,7 +107,7 @@ func Compress(body []byte, format string, tailOnly bool, tailItems int, fn Compr
 func compressResponses(body []byte, tailOnly bool, tailItems int, fn Compressor) (Result, error) {
 	input := gjson.GetBytes(body, "input")
 	if !input.IsArray() {
-		return Result{Body: body}, nil
+		return Result{Body: body, Reason: "missing_tool_output"}, nil
 	}
 	items := input.Array()
 	lastUser := lastUserIndexResponses(items)
@@ -86,7 +116,13 @@ func compressResponses(body []byte, tailOnly bool, tailItems int, fn Compressor)
 		start = lastUser + 1
 	}
 	toolIndices := toolOutputIndicesResponses(items)
+	if len(toolIndices) == 0 {
+		return Result{Body: body, Reason: "missing_tool_output"}, nil
+	}
 	if tailOnly && len(toolIndices) > 0 {
+		if lastUser >= 0 && start > toolIndices[len(toolIndices)-1] {
+			return Result{Body: body, Reason: "tail_only"}, nil
+		}
 		// If the request has no user turn (continuation), keep the last N tool outputs.
 		if lastUser < 0 {
 			start = toolIndices[max(0, len(toolIndices)-tailItems)]
@@ -107,8 +143,11 @@ func compressResponses(body []byte, tailOnly bool, tailItems int, fn Compressor)
 				if !text.Exists() || text.String() == "" {
 					continue
 				}
-				next, filter, ok := fn(text.String())
+				next, filter, ok, reason := applyCompressor(fn, text.String())
 				if !ok {
+					if res.Reason == "" {
+						res.Reason = reason
+					}
 					continue
 				}
 				path := fmt.Sprintf("input.%d.output.%d.text", i, k)
@@ -142,7 +181,7 @@ func compressResponses(body []byte, tailOnly bool, tailItems int, fn Compressor)
 func compressChat(body []byte, tailOnly bool, tailItems int, fn Compressor) (Result, error) {
 	messages := gjson.GetBytes(body, "messages")
 	if !messages.IsArray() {
-		return Result{Body: body}, nil
+		return Result{Body: body, Reason: "missing_tool_output"}, nil
 	}
 	items := messages.Array()
 	lastUser := lastUserIndexChat(items)
@@ -151,8 +190,16 @@ func compressChat(body []byte, tailOnly bool, tailItems int, fn Compressor) (Res
 		start = lastUser + 1
 	}
 	toolIndices := toolIndicesChat(items)
-	if tailOnly && len(toolIndices) > 0 && lastUser < 0 {
-		start = toolIndices[max(0, len(toolIndices)-tailItems)]
+	if len(toolIndices) == 0 {
+		return Result{Body: body, Reason: "missing_tool_output"}, nil
+	}
+	if tailOnly && len(toolIndices) > 0 {
+		if lastUser >= 0 && start > toolIndices[len(toolIndices)-1] {
+			return Result{Body: body, Reason: "tail_only"}, nil
+		}
+		if lastUser < 0 {
+			start = toolIndices[max(0, len(toolIndices)-tailItems)]
+		}
 	}
 	out := body
 	res := Result{Body: body}
@@ -168,8 +215,11 @@ func compressChat(body []byte, tailOnly bool, tailItems int, fn Compressor) (Res
 				if !text.Exists() || text.String() == "" {
 					continue
 				}
-				next, filter, ok := fn(text.String())
+				next, filter, ok, reason := applyCompressor(fn, text.String())
 				if !ok {
+					if res.Reason == "" {
+						res.Reason = reason
+					}
 					continue
 				}
 				path := fmt.Sprintf("messages.%d.content.%d.text", i, k)
@@ -205,25 +255,29 @@ func compressGemini(body []byte, tailOnly bool, tailItems int, fn Compressor) (R
 	// the contents array is simpler and safer than guessing every sjson path.
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(body, &root); err != nil {
-		return Result{Body: body}, nil
+		return Result{Body: body, Reason: "missing_tool_output"}, nil
 	}
 	var contents []json.RawMessage
 	if raw, ok := root["contents"]; ok {
 		if err := json.Unmarshal(raw, &contents); err != nil {
-			return Result{Body: body}, nil
+			return Result{Body: body, Reason: "missing_tool_output"}, nil
 		}
 	} else {
-		return Result{Body: body}, nil
+		return Result{Body: body, Reason: "missing_tool_output"}, nil
 	}
 	lastUser := lastUserTextIndexGemini(contents)
+	toolIndices := geminiToolIndices(contents)
+	if len(toolIndices) == 0 {
+		return Result{Body: body, Reason: "missing_tool_output"}, nil
+	}
 	start := 0
 	if tailOnly {
 		start = lastUser + 1
+		if lastUser >= 0 && start > toolIndices[len(toolIndices)-1] {
+			return Result{Body: body, Reason: "tail_only"}, nil
+		}
 		if lastUser < 0 {
-			toolIndices := geminiToolIndices(contents)
-			if len(toolIndices) > 0 {
-				start = toolIndices[max(0, len(toolIndices)-tailItems)]
-			}
+			start = toolIndices[max(0, len(toolIndices)-tailItems)]
 		}
 	}
 	modified := false
@@ -293,16 +347,16 @@ func compressGemini(body []byte, tailOnly bool, tailItems int, fn Compressor) (R
 		modified = true
 	}
 	if !modified {
-		return Result{Body: body}, nil
+		return Result{Body: body, Reason: "no_reduction"}, nil
 	}
 	nextContents, err := json.Marshal(contents)
 	if err != nil {
-		return Result{Body: body}, nil
+		return Result{Body: body, Reason: "filter_error"}, nil
 	}
 	root["contents"] = nextContents
 	out, err := marshalNoEscape(root)
 	if err != nil {
-		return Result{Body: body}, nil
+		return Result{Body: body, Reason: "filter_error"}, nil
 	}
 	return finish(out, body, res), nil
 }
@@ -382,7 +436,10 @@ func compressJSONValue(raw json.RawMessage, shape string, fn Compressor) (json.R
 
 func finish(out, original []byte, res Result) Result {
 	if len(res.Hits) == 0 || string(out) == string(original) {
-		return Result{Body: original}
+		if res.Reason == "" {
+			res.Reason = "no_reduction"
+		}
+		return Result{Body: original, Reason: res.Reason}
 	}
 	res.Body = out
 	for _, h := range res.Hits {

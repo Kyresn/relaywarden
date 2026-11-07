@@ -79,6 +79,14 @@ export function SettingsPage({
           />
           <NumberField label={t("settings.poll")} value={config.ui.poll_interval_ms} min={500} max={60000} step={500} onChange={(v) => update(["ui", "poll_interval_ms"], v)} />
           <NumberField label={t("settings.max_signals")} value={config.metrics.max_signals} min={10} onChange={(v) => update(["metrics", "max_signals"], v)} />
+          <label className="field">
+            <span className="field-label">{t("settings.log_level")}</span>
+            <select value={config.logging.level} onChange={(e) => update(["logging", "level"], e.target.value)}>
+              <option value="off">off</option><option value="error">error</option><option value="warn">warn</option><option value="info">info</option><option value="debug">debug</option>
+            </select>
+          </label>
+          <NumberField label={t("settings.log_entries")} value={config.logging.max_entries} min={100} max={10000} onChange={(v) => update(["logging", "max_entries"], v)} />
+          <NumberField label={t("settings.log_bytes")} value={config.logging.max_message_bytes} min={256} max={16384} onChange={(v) => update(["logging", "max_message_bytes"], v)} />
         </div>
         <div className="field">
           <span className="field-label">{t("settings.export")}</span>

@@ -127,6 +127,19 @@ All plugin routes require the CPA management key.
 | GET | `/v0/management/relaywarden/signals/summary` | Counters by signal code |
 | GET | `/v0/management/relaywarden/usage` | Recent usage records for diagnostics |
 | GET | `/v0/management/relaywarden/routing` | Per-auth/model latency windows |
+| GET | `/v0/management/relaywarden/logs?limit=100&level=warn&event=compression` | Recent diagnostic events |
+| POST | `/v0/management/relaywarden/logs/clear` | Clear in-memory diagnostic events |
+
+Diagnostic logging writes the same redacted events to CPA process output and an in-memory ring buffer. Configure it under `plugins.configs.relaywarden`:
+
+```yaml
+logging:
+  level: info                 # off | error | warn | info | debug
+  max_entries: 1000
+  max_message_bytes: 2048
+```
+
+Logs never contain request bodies, tool output, prompts, response content, API keys, bearer tokens, authorization headers, or arbitrary metadata. Logs are cleared on restart. The management UI Logs page also shows the last 20 browser-side `Failed fetch` errors in tab memory only; those errors are not uploaded.
 
 ## Build
 

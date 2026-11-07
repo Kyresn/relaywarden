@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Kyresn/relaywarden/internal/config"
 	"github.com/Kyresn/relaywarden/internal/guard"
+	"github.com/Kyresn/relaywarden/internal/logging"
 	"github.com/Kyresn/relaywarden/internal/metrics"
 	"github.com/Kyresn/relaywarden/internal/routing"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -83,6 +85,39 @@ func TestResourceServingAndCSP(t *testing.T) {
 	}
 	if resp.Headers.Get("Content-Type") != "text/javascript; charset=utf-8" {
 		t.Fatalf("content type = %q", resp.Headers.Get("Content-Type"))
+	}
+}
+
+func TestLogsQueryAndClear(t *testing.T) {
+	d := deps(t)
+	defer d.Guard.Close()
+	d.Logger = logging.NewWithWriter(config.LoggingConfig{Level: "debug", MaxEntries: 100, MaxMessageBytes: 2048}, nil)
+	defer d.Logger.Close(context.Background())
+	d.Logger.Emit(logging.Event{Level: logging.LevelInfo, Event: "compression.applied", RequestID: "req-1", Fields: map[string]any{"blocks": 1}})
+	d.Logger.Emit(logging.Event{Level: logging.LevelWarn, Event: "compression.skipped", RequestID: "req-2", Fields: map[string]any{"reason": "tail_only"}})
+
+	resp := Handle(pluginapi.ManagementRequest{Method: "GET", Path: "/relaywarden/logs", Query: map[string][]string{"level": {"warn"}, "event": {"compression"}}}, d)
+	if resp.StatusCode != 200 {
+		t.Fatalf("logs = %d: %s", resp.StatusCode, resp.Body)
+	}
+	var got logging.Snapshot
+	if err := json.Unmarshal(resp.Body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Logs) != 1 || got.Logs[0].Event != "compression.skipped" {
+		t.Fatalf("logs = %+v", got.Logs)
+	}
+
+	resp = Handle(pluginapi.ManagementRequest{Method: "GET", Path: "/relaywarden/logs", Query: map[string][]string{"limit": {"nope"}}}, d)
+	if resp.StatusCode != 400 {
+		t.Fatalf("invalid limit = %d", resp.StatusCode)
+	}
+	resp = Handle(pluginapi.ManagementRequest{Method: "POST", Path: "/relaywarden/logs/clear"}, d)
+	if resp.StatusCode != 204 {
+		t.Fatalf("clear = %d", resp.StatusCode)
+	}
+	if len(d.Logger.Snapshot(10, "", "").Logs) != 0 {
+		t.Fatal("clear did not remove logs")
 	}
 }
 

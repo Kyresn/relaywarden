@@ -55,7 +55,8 @@ provenance.
 | Guard | Master switch, source reinjection, cache-key injection, 11 checks, 14 signal switches, alert log/webhook |
 | Routing | Master switch, strategy, cache affinity, weights, windows, auth table |
 | Alerts | Severity/code filters, expandable signal evidence |
-| Settings | Key state, plugin version/revision, polling, export, boundaries |
+| Logs | Server diagnostic events, level/event filters, health counters, client-side Failed fetch records |
+| Settings | Key state, plugin version/revision, polling, logging controls, export, boundaries |
 
 ## Switch coverage
 

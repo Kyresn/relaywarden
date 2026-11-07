@@ -13,6 +13,12 @@ func stubCompressor(text string) (string, string, bool) {
 	return "short-" + text[:20], "stub", true
 }
 
+func TestOpenAIResponsesAliasIsSupported(t *testing.T) {
+	if !Supported("openai-responses") {
+		t.Fatal("openai-responses alias is unsupported")
+	}
+}
+
 func TestResponsesTailOnlyKeepsHistory(t *testing.T) {
 	long := strings.Repeat("grep-hit ", 100)
 	body := `{"input":[` +
@@ -76,6 +82,27 @@ func TestGeminiFunctionResponse(t *testing.T) {
 	}
 	if !strings.Contains(string(res.Body), "short-log line") {
 		t.Fatalf("gemini tool output not compressed")
+	}
+}
+
+func TestCompressionReasonsRemainStable(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, format, reason string
+	}{
+		{name: "empty", body: "", format: "openai", reason: "empty_body"},
+		{name: "unsupported", body: `{}`, format: "unknown", reason: "unsupported_format"},
+		{name: "invalid", body: `{`, format: "openai", reason: "invalid_body"},
+		{name: "missing", body: `{"messages":[{"role":"user","content":"hi"}]}`, format: "openai", reason: "missing_tool_output"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := Compress([]byte(tc.body), tc.format, true, 3, stubCompressor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Reason != tc.reason {
+				t.Fatalf("reason = %q, want %q", res.Reason, tc.reason)
+			}
+		})
 	}
 }
 
